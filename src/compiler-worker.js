@@ -39,16 +39,15 @@ function compileWasm(url) {
 /* sysroot を、コンパイラが使うヘッダと、リンカが使うライブラリに振り分ける。 */
 async function loadSysroot() {
     const response = await fetch(sysrootUrl);
-    // const headers = [{ name: 'a.h', dir: '', content: new TextEncoder().encode(aHeader) }];
+    const headers = [];
     const libraries = [];
     for (const { name, content } of tarContents(await response.arrayBuffer())) {
         if (name.endsWith('/')) continue;
         const file = { name, dir: name.split('/').slice(0, -1).join('/'), content };
-        // const isHeader = name.startsWith('include/') || /^lib\/clang\/[^/]+\/include\//.test(name);
-        // (isHeader ? headers : libraries).push(file);
-        libraries.push(file);
+        const isHeader = name.startsWith('include/') || /^lib\/clang\/[^/]+\/include\//.test(name);
+        (isHeader ? headers : libraries).push(file);
     }
-    return { libraries };
+    return { headers, libraries };
 }
 
 async function loadToolchain() {
