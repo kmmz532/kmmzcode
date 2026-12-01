@@ -10,10 +10,17 @@ import sysrootUrl from 'browsercc/dist/sysroot.tar?url';
 // import aHeader from '../a.h?raw';
 // import HARNESS from './harness.c?raw';
 
-/* 言語ごとのドライバ名・ファイル名・フラグ。C は本体の実行環境（gcc の既定）に合わせて gnu17 とする。 */
 const LANGUAGES = {
-    c: { program: 'clang', fileName: 'main.c', flags: ['-std=gnu17', '-O2'] },
-    cpp: { program: 'clang++', fileName: 'main.cpp', flags: ['-std=c++17', '-O2'] }
+    c: {
+        program: 'clang',
+        fileName: 'main.c',
+        flags: ['-std=gnu17', '-O2']
+    },
+    cpp: {
+        program: 'clang++',
+        fileName: 'main.cpp',
+        flags: ['-std=c++2c', '-O2']
+    }
 };
 const DEFAULT_LANGUAGE = 'c';
 /* ウォームアップ用のソース。ハーネスと同じヘッダを読み込ませ、cc1 の JIT を温める。 */
