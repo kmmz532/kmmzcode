@@ -68,6 +68,20 @@ h2 {
     flex-wrap: wrap;
     padding: 8px 0;
 }
+.field {
+    display: grid;
+    gap: 4px;
+    margin-bottom: 8px;
+}
+.field input, .field textarea {
+    width: 100%;
+    font: 13px/1.5 monospace;
+    border: 1px solid #ccc;
+    padding: 4px 6px;
+}
+.field textarea {
+    resize: vertical;
+}
 .status {
     padding: 8px;
     color: #555;

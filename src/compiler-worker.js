@@ -208,7 +208,12 @@ function enqueue(task) {
     return result;
 }
 
-self.onmessage = ({ data }) => enqueue(async () => {
+self.onmessage = ({ data }) => {
+    if (data.type === 'prepare') return prepare();
+    compileJob(data);
+};
+
+const compileJob = data => enqueue(async () => {
     const { jobId, source } = data;
     const language = LANGUAGES[data.language] ? data.language : DEFAULT_LANGUAGE;
     try {
@@ -223,8 +228,13 @@ self.onmessage = ({ data }) => enqueue(async () => {
     }
 });
 
-/* ページを開いた時点でコンパイラ一式を読み込み、ダミーのコンパイルで cc1 の JIT を温めておく */
-/* 準備が終わったら（失敗しても）画面に知らせる。失敗した場合は最初のコンパイル時に再試行する */
-enqueue(() => compile(WARMUP_SOURCE, DEFAULT_LANGUAGE).finally(prepareNextTools))
-    .catch(() => {})
-    .then(() => self.postMessage({ type: 'ready' }));
+/*
+ * 画面で C / C++ が選択されたとき（prepare）に、コンパイラ一式を読み込み、ダミーのコンパイルで cc1 の JIT を温めておく。
+ * 準備が終わったら（失敗しても）画面に知らせる。失敗した場合は最初のコンパイル時に再試行する
+ */
+let warmup = null;
+function prepare() {
+    warmup ??= enqueue(() => compile(WARMUP_SOURCE, DEFAULT_LANGUAGE).finally(prepareNextTools))
+        .catch(() => {})
+        .then(() => self.postMessage({ type: 'ready' }));
+}

@@ -15,9 +15,16 @@
                     <select id="language" aria-label="言語">
                         <option value="c">C (gnu17)</option>
                         <option value="cpp" selected>C++ (c++2c)</option>
+                        <option value="go">Go (Yaegi)</option>
                     </select>
                     <button id="run">実行</button>
                 </div>
+                <label class="field">引数
+                    <input id="args" type="text" placeholder="例: 10 &quot;a b&quot;" spellcheck="false" />
+                </label>
+                <label class="field">標準入力
+                    <textarea id="stdin" rows="4" spellcheck="false"></textarea>
+                </label>
             </section>
             <div id="splitter" class="splitter" role="separator" aria-orientation="vertical" tabindex="0"></div>
             <section class="card">

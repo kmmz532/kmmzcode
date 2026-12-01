@@ -1,20 +1,37 @@
 import './style.css';
-import sampleSource from '../sample/sample.c?raw';
+import sampleC from '../sample/sample.c?raw';
+import sampleGo from '../sample/sample.go?raw';
+import goRunnerUrl from './generated/go-runner.wasm?url';
 import { EditorView, basicSetup } from 'codemirror';
+import { Compartment } from '@codemirror/state';
 import { keymap } from '@codemirror/view';
 import { indentWithTab } from '@codemirror/commands';
 import { indentUnit } from '@codemirror/language';
 import { cpp } from '@codemirror/lang-cpp';
+import { go } from '@codemirror/lang-go';
+import { splitArgs } from './args.js';
 
 const TIMEOUT_MS = 5 * 60 * 1000; // 5分間
-const SOURCE_KEY = 'kmmzcode:source';
 const LANGUAGE_KEY = 'kmmzcode:language';
+const ARGS_KEY = 'kmmzcode:args';
+const STDIN_KEY = 'kmmzcode:stdin';
 const RESULT_WIDTH_KEY = 'kmmzcode:result-width';
 const MIN_RESULT_WIDTH = 320;
-const TIMEOUT_MESSAGE = `実行が${TIMEOUT_MS / 1000}秒を超えたため停止しました。無限ループや、範囲外、開封済みの座標を返し続けていないかを確認してください。`;
+const TIMEOUT_MESSAGE = `実行が${TIMEOUT_MS / 1000}秒を超えたため停止しました。無限ループになっていないかを確認してください。`;
+/* Go ランナーの終了コードのうち、コードの読み込みエラーを表すもの */
+const GO_LOAD_ERROR_CODE = 2;
+
+/*
+ * 言語ごとの設定。source はソースの保存先、sample は初期コード。
+ * C と C++ は同じソースを共有する（既存の保存値 kmmzcode:source を引き継ぐ）。
+ */
+const LANGUAGES = {
+    c: { source: 'kmmzcode:source', sample: sampleC, highlight: cpp },
+    cpp: { source: 'kmmzcode:source', sample: sampleC, highlight: cpp },
+    go: { source: 'kmmzcode:source:go', sample: sampleGo, highlight: go }
+};
 
 const $ = id => document.getElementById(id);
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 /* localStorage が使えない環境（プライベートモード等）でも動作を継続する */
 function readStorage(key) {
@@ -46,7 +63,7 @@ function bindSelect(select, key, fallback) {
     select.addEventListener('change', () => writeStorage(key, select.value));
 }
 
-/* 盤面上部の「ターン」「開いたマス」「状態」を更新する。省略した項目は変更しない。 */
+/* 実行結果上部の「状態」を更新する。省略した項目は変更しない。 */
 function showStats({ state }) {
     if (state !== undefined) $('state').textContent = state;
 }
@@ -56,8 +73,10 @@ function showLog(text) {
     $('log').scrollTop = $('log').scrollHeight;
 }
 
-let compiler;
+let compiler = null;
 let runner;
+/* Go ランナー（WebAssembly.Module）の読み込み。Go を選択したときに開始する */
+let goRunner = null;
 /* 実行のたびに増やす番号。古い実行の結果や再生は、この番号と一致しなければ破棄する。 */
 let job = 0;
 let executionTimer = null;
@@ -89,6 +108,35 @@ function createCompiler() {
         compiler.terminate();
         createCompiler();
     });
+    compiler.postMessage({ type: 'prepare' });
+}
+
+function loadGoRunner() {
+    goRunner ??= WebAssembly.compileStreaming(fetch(goRunnerUrl)).catch(async () => {
+        /* MIME タイプが application/wasm でない環境向けの代替経路 */
+        const response = await fetch(goRunnerUrl);
+        if (!response.ok) throw new Error(`Goランナーを取得できませんでした（HTTP ${response.status}）。`);
+        return WebAssembly.compile(await response.arrayBuffer());
+    }).catch(err => {
+        /* 読み込みに失敗した場合は次回に再試行する */
+        goRunner = null;
+        throw err;
+    });
+    return goRunner;
+}
+
+/* 選択した言語の実行環境を取り寄せる。ページを開いた直後と言語の切り替え時に呼ぶ */
+function prepareLanguage(language) {
+    if (language === 'go') {
+        if (goRunner) return;
+        showStats({ state: 'Goランナー読込中' });
+        const done = () => { if ($('state').textContent === 'Goランナー読込中') showStats({ state: '待機中' }); };
+        loadGoRunner().then(done, done);
+        return;
+    }
+    if (compiler) return;
+    showStats({ state: 'コンパイラ読込中' });
+    createCompiler();
 }
 
 function createRunner() {
@@ -129,12 +177,52 @@ const formatSeconds = ms => `${(ms / 1000).toFixed(2)}秒`;
 
 function run() {
     const id = ++job;
+    const language = $('language').value;
     $('run').disabled = true;
     clearTimeout(executionTimer);
     compileStartedAt = performance.now();
+    if (language === 'go') return runGo(id);
+
+    prepareLanguage(language);
     showStats({ state: 'コンパイル中' });
     showLog('Clangを起動しています。初回は時間がかかる場合があります。');
-    compiler.postMessage({ jobId: id, source: getSource(), language: $('language').value });
+    compiler.postMessage({ jobId: id, source: getSource(), language });
+}
+
+/* Go はコンパイルせず、Go ランナー（Yaegi）にソースを渡して実行する */
+async function runGo(id) {
+    showStats({ state: 'Goランナー読込中' });
+    showLog('Goランナーを取得しています。初回は時間がかかる場合があります。');
+    let module;
+    try {
+        module = await loadGoRunner();
+    } catch (err) {
+        if (id === job) finish('実行エラー', String(err?.message || err));
+        return;
+    }
+    if (id !== job) return;
+    compileOutput = '';
+    startExecution(id, {
+        module,
+        argv: ['go', '/src/main.go', ...splitArgs($('args').value)],
+        files: { 'main.go': getSource() },
+        loadErrorCode: GO_LOAD_ERROR_CODE
+    });
+}
+
+/* 実行用Workerにプログラムを渡し、タイムアウトを設定する */
+function startExecution(id, request) {
+    compileSeconds = performance.now() - compileStartedAt;
+    runStartedAt = performance.now();
+    showStats({ state: '実行中' });
+    showLog('実行しています。');
+    setRunning(true);
+    $('run').disabled = false;
+    executionTimer = setTimeout(() => {
+        restartRunner();
+        finish('タイムアウト', TIMEOUT_MESSAGE);
+    }, TIMEOUT_MS);
+    runner.postMessage({ jobId: id, stdin: $('stdin').value, ...request });
 }
 
 function receiveCompiled({ data }) {
@@ -148,74 +236,48 @@ function receiveCompiled({ data }) {
     if (data.type === 'error') return finish('実行エラー', data.output);
 
     compileOutput = data.compileOutput;
-    compileSeconds = performance.now() - compileStartedAt;
-    runStartedAt = performance.now();
-    showStats({ state: '実行中' });
-    setRunning(true);
-    $('run').disabled = false;
-    executionTimer = setTimeout(() => {
-        restartRunner();
-        finish('タイムアウト', TIMEOUT_MESSAGE);
-    }, TIMEOUT_MS);
-    runner.postMessage({ jobId: data.jobId, module: data.module });
-}
-
-/*
- * 出力を1行ずつ表示し、マスを1つ開くごと（複数回実行では1ゲームごと）に delay ミリ秒待つ。
- * finalCells は最終盤面で、開いたマスの数字はここから取る。
- * 再生中に再度実行された場合は中断して false を返す。
- */
-async function replay(id, output, finalCells, delay) {
-    const shown = [];
-
-    for (const line of output.trimEnd().split(/\r?\n/)) {
-        if (id !== job) return false;
-        shown.push(line);
-        showLog(shown.join('\n'));
-        await sleep(delay);
-    }
-    return id === job;
-}
-
-/* 実行結果から、盤面上部に表示する集計と状態を求める。 */
-function summarize(result, errors) {
-    if (result.success !== null) return { state: `成功` };
-
-    const state = errors ? '実行エラー' : '終了';
-    return { state };
+    startExecution(data.jobId, { module: data.module, argv: ['main', ...splitArgs($('args').value)] });
 }
 
 async function receiveResult({ data }) {
     if (data.jobId !== job) return;
     if (data.type === 'error') return finish('実行エラー', data.output);
+    /* Go のコード読み込みエラー */
+    if (data.type === 'compile-error') return finish('コンパイルエラー', data.output);
 
-    const timing = `コンパイル ${formatSeconds(compileSeconds)} / 実行 ${formatSeconds(performance.now() - runStartedAt)}`;
-    const result = data.output;
-
-    const { state } = summarize(result, data.errors);
-    finish(state, [data.output.trimEnd(), data.errors, compileOutput, timing].filter(Boolean).join('\n'));
+    const label = $('language').value === 'go' ? '読込' : 'コンパイル';
+    const timing = `${label} ${formatSeconds(compileSeconds)} / 実行 ${formatSeconds(performance.now() - runStartedAt)}`;
+    finish(data.errors ? '実行エラー' : '終了', [data.output.trimEnd(), data.errors, compileOutput, timing].filter(Boolean).join('\n'));
 }
 
-/* 初期コードのままなら保存しない。リポジトリで sample.c を更新したとき、未編集の利用者には新しい内容を表示するため。 */
+/* 初期コードのままなら保存しない。リポジトリでサンプルを更新したとき、未編集の利用者には新しい内容を表示するため。 */
 function saveSource() {
+    const { source: key, sample } = LANGUAGES[editorLanguage];
     const source = getSource();
-    writeStorage(SOURCE_KEY, source === sampleSource ? null : source);
+    writeStorage(key, source === sample ? null : source);
 }
+
+const loadSource = language => readStorage(LANGUAGES[language].source) || LANGUAGES[language].sample;
+
+bindSelect($('language'), LANGUAGE_KEY, 'c');
+/* エディタに表示中のソースの言語。言語の切り替え時に、保存先の判定に使う */
+let editorLanguage = $('language').value;
+const highlight = new Compartment();
 
 /*
- * C/C++ のシンタックスハイライト付きエディタ（CodeMirror）。
+ * シンタックスハイライト付きエディタ（CodeMirror）。
  * 枠・高さ・フォントは style.css の #source に従い、エディタはその中いっぱいに広げる。
  */
 const editor = new EditorView({
     parent: $('source'),
-    doc: readStorage(SOURCE_KEY) || sampleSource,
+    doc: loadSource(editorLanguage),
     extensions: [
         keymap.of([
             { key: 'Mod-Enter', run: () => { if (!$('run').disabled && !running) run(); return true; } },
             indentWithTab
         ]),
         basicSetup,
-        cpp(),
+        highlight.of(LANGUAGES[editorLanguage].highlight()),
         indentUnit.of('    '),
         EditorView.updateListener.of(update => { if (update.docChanged) saveSource(); }),
         EditorView.theme({
@@ -231,7 +293,24 @@ function getSource() {
     return editor.state.doc.toString();
 }
 
-createCompiler();
+/* 言語を切り替えたら、その言語のソースとハイライトに入れ替え、実行環境を取り寄せる */
+$('language').addEventListener('change', () => {
+    const language = $('language').value;
+    const changed = LANGUAGES[language].source !== LANGUAGES[editorLanguage].source;
+    editorLanguage = language;
+    editor.dispatch({
+        ...(changed ? { changes: { from: 0, to: editor.state.doc.length, insert: loadSource(language) } } : {}),
+        effects: highlight.reconfigure(LANGUAGES[language].highlight())
+    });
+    prepareLanguage(language);
+});
+
+/* 引数と標準入力は入力のたびに保存する */
+for (const [id, key] of [['args', ARGS_KEY], ['stdin', STDIN_KEY]]) {
+    $(id).value = readStorage(key) ?? '';
+    $(id).addEventListener('input', () => writeStorage(key, $(id).value || null));
+}
+
 createRunner();
 /*
  * コードと盤面の間の区切り線。ドラッグ（または左右キー）で盤面側の幅を変え、ブラウザに保存する。
@@ -276,8 +355,6 @@ function setUpSplitter() {
     });
 }
 
-bindSelect($('language'), LANGUAGE_KEY, 'c');
-
 setUpSplitter();
 $('run').addEventListener('click', () => (running ? stop() : run()));
-showStats({ state: 'コンパイラ読込中' });
+prepareLanguage(editorLanguage);
