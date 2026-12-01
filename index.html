@@ -1,0 +1,35 @@
+<!DOCTYPE HTML>
+<html lang="ja">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width,initial-scale=1" />
+        <title>かみみずコード</title>
+    </head>
+    <body>
+        <h1>かみみずコード</h1>
+        <main>
+            <section class="card">
+                <h2>コード</h2>
+                <div id="source" aria-label="ソースコード"></div>
+                <div class="actions">
+                    <select id="language" aria-label="言語">
+                        <option value="c">C (gnu17)</option>
+                        <option value="cpp">C++ (c++17)</option>
+                    </select>
+                    <button id="run">実行</button>
+                </div>
+            </section>
+            <div id="splitter" class="splitter" role="separator" aria-orientation="vertical" tabindex="0"></div>
+            <section class="card">
+                <h2>実行結果</h2>
+                <div class="gamebody">
+                    <div class="stats">
+                        <span>状態: <b id="state">待機中</b></span>
+                    </div>
+                    <pre id="log" class="log">(実行ログ)</pre>
+                </div>
+            </section>
+        </main>
+        <script type="module" src="/src/main.js"></script>
+    </body>
+</html>
